@@ -107,7 +107,7 @@ For local development, `.env` is loaded automatically. Real environment variable
 
 ## Roadmap
 
-Currently complete: **M0 (project foundation)** and **M1 (job submission and persistence)**. Next: **M2 (PostgreSQL-only queue and workers)**.
+Currently complete: **M0 (project foundation)**, **M1 (job submission and persistence)** and **M2 (PostgreSQL-only queue and workers)**. Next: **M3 (reliability and recovery)**.
 See [the architecture overview](docs/architecture.md#roadmap) for all milestones and the reasoning behind their order.
 
 ## Documentation

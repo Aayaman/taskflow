@@ -18,6 +18,8 @@ New decisions are appended; superseded ones are marked, not deleted.
 | 11 | [Five job states, with time-based waiting](#11-five-job-states-with-time-based-waiting) | Accepted | 2026-11-14 |
 | 12 | [Strict request parsing and Problem Details errors](#12-strict-request-parsing-and-problem-details-errors) | Accepted | 2026-11-16 |
 | 13 | [Idempotent submission resolved by the database](#13-idempotent-submission-resolved-by-the-database) | Accepted | 2026-11-17 |
+| 14 | [Claim and commit before running a job](#14-claim-and-commit-before-running-a-job) | Accepted | 2026-11-30 |
+| 15 | [Workers poll PostgreSQL; Redis wake-ups wait for M4](#15-workers-poll-postgresql-redis-wake-ups-wait-for-m4) | Accepted | 2026-11-30 |
 
 ---
 
@@ -245,3 +247,43 @@ All dependency versions come from the Spring Boot BOM, the list of library versi
 - *Returning `409` while the original request is still in progress:* unnecessary here, because the database already serializes the competing inserts.
 
 **Consequences.** Retries are safe for clients that send a key. Keys are never released, so a client cannot reuse a key for a new job, and the table grows with every keyed submission; per-client scoping and key expiry are deferred until there is authentication and a retention policy.
+
+## 14. Claim and commit before running a job
+
+**Context.** Several worker processes take jobs from the same table. Each job must go to exactly one worker, workers must not wait on each other, and a job can run for seconds or minutes. The question is how long a worker holds the database lock on a job's row.
+
+**Decision.**
+- A worker claims jobs in one short statement: it locks up to N due `PENDING` rows with `FOR UPDATE SKIP LOCKED`, oldest `run_at` first, marks them `RUNNING` with its worker id and start time, and commits.
+- The handler then runs with no open transaction and no database connection held.
+- The outcome is recorded by a second short, conditional statement that only applies while the job is still `RUNNING` and held by the same worker.
+- Due-ness uses the database clock, so all instances agree on it. A partial index on `(run_at, id) WHERE status = 'PENDING'` keeps the claim cheap however many finished jobs the table holds.
+- Each worker claims only as many jobs as it has free slots, so it never holds jobs it cannot start.
+
+**Alternatives considered.**
+- *Holding the row lock while the job runs:* a crashed worker's transaction rolls back and the job becomes claimable again automatically. But every running job holds a connection, so the connection pool caps concurrency for the whole instance; long transactions block PostgreSQL's cleanup of dead rows; and the rollback undoes only the database row, not side effects the handler already caused.
+- *`FOR UPDATE` without `SKIP LOCKED`:* still correct, but concurrent claimers queue behind each other's locks.
+- *An advisory lock or a separate claims table:* more moving parts for the same guarantee.
+
+**Consequences.** Concurrency is limited by worker slots, not by connections, and claimers never block each other. The price is that a `RUNNING` job is no longer released automatically. Until leases arrive in M3, a job stays `RUNNING` when:
+1. the worker process crashes while running it;
+2. recording the outcome fails, for example because the database is briefly unreachable;
+3. shutdown times out while the job is still running;
+4. the claim statement fails after the database committed it, so the worker never learns it holds the job;
+5. a handler throws an `Error` such as `StackOverflowError`, which the worker deliberately does not catch.
+
+M3 closes all five with a lease that expires unless the worker renews it, plus recovery that returns expired jobs to `PENDING`. The conditional outcome update already prevents a worker that lost its job from overwriting the next attempt's result.
+
+## 15. Workers poll PostgreSQL; Redis wake-ups wait for M4
+
+**Context.** A worker has to learn that a job is due. The design goal is that Redis may speed up delivery but never be required for it (decision 1).
+
+**Decision.**
+- Each worker polls with the claim statement. If a poll fills every free slot, it polls again immediately; otherwise it waits `poll-interval` (default 1 second).
+- Polling stays as the fallback once Redis wake-ups are added in M4, so losing Redis only adds latency.
+
+**Alternatives considered.**
+- *Redis notifications now:* without the transactional outbox (M4), publishing to Redis after committing a job is a dual write that can silently lose the signal.
+- *PostgreSQL `LISTEN/NOTIFY`:* needs a dedicated long-lived connection per worker, and notifications are lost while a worker is disconnected, so polling would be needed anyway.
+- *A shorter fixed interval:* lower latency, but every idle worker queries the database more often.
+
+**Consequences.** A new job waits up to `poll-interval` before an idle worker picks it up, and idle workers run one cheap indexed query per interval each. M7 measures this latency against the Redis-assisted path instead of assuming it matters.

@@ -4,33 +4,39 @@ TaskFlow lets applications submit background jobs for asynchronous execution. It
 
 This document separates **what exists today** from **what is planned**. Planned parts are marked as such and may change as milestones are designed. The reasoning behind individual choices is in [design-decisions.md](design-decisions.md).
 
-## Current state (M1)
+## Current state (M2)
 
-Applications can submit jobs and look them up. Jobs are stored durably, but nothing executes them yet; that starts with workers in M2.
+Applications submit jobs over HTTP, and workers run them. Any number of instances can run side by side: each one claims due jobs from PostgreSQL, and a job goes to exactly one worker. Retries, leases and crash recovery are not built yet (M3).
 
 ```mermaid
 flowchart LR
     client([Client]) -- "POST /api/v1/jobs<br/>GET /api/v1/jobs/{id}" --> api
-    client -- "GET /actuator/health" --> actuator
-    subgraph app [TaskFlow application]
+    subgraph app1 [Instance 1: API and worker]
         api[Job API]
-        actuator[Actuator health]
-        flyway[Flyway migrations]
+        worker1[Worker]
     end
-    api -- JDBC --> pg[("PostgreSQL 18<br/>schema: taskflow<br/>table: jobs")]
-    flyway --> pg
-    app -- Lettuce --> redis[(Redis 8)]
+    subgraph app2 [Instance 2: worker only]
+        worker2[Worker]
+    end
+    api -- "insert PENDING job" --> pg[("PostgreSQL 18<br/>table: jobs")]
+    worker1 -- "poll: claim with SKIP LOCKED,<br/>record outcome" --> pg
+    worker2 -- "poll: claim with SKIP LOCKED,<br/>record outcome" --> pg
 ```
 
 | Component | Status | Role today |
 |---|---|---|
-| Job API | Done | Validates and stores submissions, returns jobs by id, deduplicates retries by `Idempotency-Key` |
-| Job lifecycle | Done | Five states and their allowed transitions are defined and tested; only `PENDING` is written so far |
+| Job API | Done | Validates and stores submissions, rejects types without a handler, returns jobs with execution details, deduplicates retries by `Idempotency-Key` |
+| Job lifecycle | Done | Five states with tested transitions; workers write `RUNNING`, `SUCCEEDED` and `FAILED` |
+| Handler registry | Done | One handler bean per job type; duplicate or malformed types fail startup |
+| Workers | Done | Poll, claim only as many jobs as they have free slots, run them on virtual threads, record the outcome, stop gracefully |
+| Demo handlers | Done | `SLEEP` and `FAIL`, for trying the queue out and for later load and failure tests |
 | API documentation | Done | OpenAPI spec at `/v3/api-docs`, Swagger UI at `/swagger-ui.html` (local development only) |
-| PostgreSQL | Done | Holds the `jobs` table; constraints mirror the API's validation rules |
+| PostgreSQL | Done | Holds the `jobs` table; constraints mirror the API rules and the execution invariants |
 | Redis | Done | Connected and health-checked; not used for processing yet |
 | Docker Compose | Done | Runs PostgreSQL and Redis locally on `127.0.0.1` |
 | CI | Done | GitHub Actions runs unit and integration tests on every push |
+
+The code is split into modules that depend in one direction only: `worker` uses `job` (through `JobQueue`) and `handler`; `job` uses `handler` to validate types; `handler` depends on nothing. See [decision 14](design-decisions.md#14-claim-and-commit-before-running-a-job) and [decision 15](design-decisions.md#15-workers-poll-postgresql-redis-wake-ups-wait-for-m4) for how claiming and polling work.
 
 ## Target architecture (planned)
 
@@ -77,6 +83,8 @@ flowchart LR
 6. **Fail and retry.** A failed attempt is rescheduled with backoff until the retry limit is reached; then the job ends in a terminal failed state for investigation.
 7. **Recover.** If a worker crashes, its lease expires and the job becomes claimable again.
 
+**Built so far (M2):** submit (without the outbox), claim, execute and complete, without leases, retries or attempt history. A failed handler ends the job in `FAILED` directly, and a job whose worker crashes stays `RUNNING` until M3 adds recovery.
+
 **Delivery guarantee:** at-least-once. A job can run more than once (for example, if a worker crashes after the side effect but before recording completion), so handlers must be safe to retry. Exactly-once execution is not claimed.
 
 ### Job states
@@ -108,7 +116,7 @@ Progress and target dates are tracked in the repository's [GitHub milestones](ht
 |---|---|
 | **M0: Project foundation** (done) | Reproducible environment: application, PostgreSQL, Redis, configuration, tests, CI |
 | **M1: Job submission & persistence** (done) | Submit, store and retrieve jobs through a validated REST API with idempotent submission |
-| **M2: PostgreSQL-only queue & workers** | Several workers process jobs concurrently, and no job is ever claimed twice |
+| **M2: PostgreSQL-only queue & workers** (done) | Several workers process jobs concurrently, and no job is ever claimed twice |
 | **M3: Reliability & recovery** | Retries with backoff, leases, crash recovery, dead-lettering and attempt history |
 | **M4: Redis via transactional outbox** | Faster delivery through Redis without risking lost or invisible jobs |
 | **M5: Advanced queue features** | Priorities without starvation, scheduled jobs, cancellation, filtering and pagination |
