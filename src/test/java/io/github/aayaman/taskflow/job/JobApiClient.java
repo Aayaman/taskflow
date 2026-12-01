@@ -14,7 +14,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Minimal HTTP client for the jobs API in integration tests, plus Problem Details assertions.
  */
-class JobApiClient {
+public class JobApiClient {
 
 	private final HttpClient http = HttpClient.newHttpClient();
 
@@ -22,16 +22,16 @@ class JobApiClient {
 
 	private final JsonMapper json;
 
-	JobApiClient(int port, JsonMapper json) {
+	public JobApiClient(int port, JsonMapper json) {
 		this.port = port;
 		this.json = json;
 	}
 
-	HttpResponse<String> submit(String body) {
+	public HttpResponse<String> submit(String body) {
 		return send(submitRequest(body).build());
 	}
 
-	HttpResponse<String> submit(String body, String idempotencyKey) {
+	public HttpResponse<String> submit(String body, String idempotencyKey) {
 		return send(submitRequest(body).header("Idempotency-Key", idempotencyKey).build());
 	}
 
@@ -41,15 +41,15 @@ class JobApiClient {
 			.POST(HttpRequest.BodyPublishers.ofString(body));
 	}
 
-	HttpResponse<String> get(String id) {
+	public HttpResponse<String> get(String id) {
 		return get(uri("/" + id));
 	}
 
-	HttpResponse<String> get(URI uri) {
+	public HttpResponse<String> get(URI uri) {
 		return send(HttpRequest.newBuilder(uri).GET().build());
 	}
 
-	HttpResponse<String> send(HttpRequest request) {
+	public HttpResponse<String> send(HttpRequest request) {
 		try {
 			return http.send(request, HttpResponse.BodyHandlers.ofString());
 		}
@@ -62,11 +62,11 @@ class JobApiClient {
 		}
 	}
 
-	URI uri(String path) {
+	public URI uri(String path) {
 		return URI.create("http://localhost:" + port + "/api/v1/jobs" + path);
 	}
 
-	JsonNode assertProblem(HttpResponse<String> response, int status) {
+	public JsonNode assertProblem(HttpResponse<String> response, int status) {
 		assertThat(response.statusCode()).isEqualTo(status);
 		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
 		JsonNode problem = json.readTree(response.body());
@@ -74,7 +74,7 @@ class JobApiClient {
 		return problem;
 	}
 
-	void assertValidationProblem(HttpResponse<String> response, String field, String messageStart) {
+	public void assertValidationProblem(HttpResponse<String> response, String field, String messageStart) {
 		JsonNode problem = assertProblem(response, 400);
 		assertThat(problem.path("errors").values())
 			.anySatisfy(error -> {
