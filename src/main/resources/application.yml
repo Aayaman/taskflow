@@ -58,3 +58,6 @@ taskflow:
     concurrency: 4
     poll-interval: 1s
     shutdown-timeout: 30s
+  demo-handlers:
+    # SLEEP and FAIL job types for trying the queue out. Disable before deploying (M8).
+    enabled: true

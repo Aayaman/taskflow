@@ -14,7 +14,7 @@ import tools.jackson.databind.JsonNode;
  */
 public record SubmitJobRequest(
 
-		@Schema(description = "Job type, used to pick the handler", example = "SEND_EMAIL")
+		@Schema(description = "Job type, used to pick the handler", example = "SLEEP")
 		@NotNull(message = "is required")
 		@Size(max = JobHandler.TYPE_MAX_LENGTH, message = "must be at most 100 characters")
 		@Pattern(regexp = JobHandler.TYPE_PATTERN, message = "must be UPPER_SNAKE_CASE, for example SEND_EMAIL")
@@ -22,7 +22,7 @@ public record SubmitJobRequest(
 		String type,
 
 		@Schema(description = "Input for the handler: a JSON object of at most 64 KB",
-				example = "{\"to\": \"user-42\", \"template\": \"welcome\"}")
+				example = "{\"millis\": 500}")
 		@NotNull(message = "is required")
 		@JobPayload
 		JsonNode payload) {
